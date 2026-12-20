@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Суфлёр · Пульт сцены</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #171819; color: #f4efe4; font: 16px/1.5 system-ui }
+    main { width: min(94%, 920px); margin: 5vh auto }
+    header, form, aside { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+    header { border-bottom: 1px solid #494847; padding-bottom: 22px; justify-content: space-between }
+    h1 { font: italic 3.2em Georgia, serif; margin: 0 }
+    h2 { font: 1.55em Georgia, serif }
+    small, label { font: 13px monospace; letter-spacing: .13em; text-transform: uppercase }
+    p, small, footer { color: #bab6ad; overflow-wrap: anywhere }
+    form { margin: 1em 0 }
+    input, button { padding: .8em 1em; border-radius: 4px; font: inherit }
+    input { flex: 1 1 300px; min-width: 0; font-family: monospace; color: inherit; background: #262829; border: 1px solid #575959 }
+    button { background: #ffbf69; color: #171819; cursor: pointer; border: none; font-weight: bold }
+    #demo { color: #86d3cb; background: transparent; border: 1px solid #477873 }
+    .line { display: grid; grid-template-columns: repeat(17, 1fr); gap: 3px }
+    i { border-radius: 1px; height: 7px; background: #313334 }
+    i.one { background: #86d3cb }
+    i.two { background: #ff8157 }
+    section { padding: 10px 20px 24px; border: 1px solid #454749; border-radius: 6px; margin-bottom: 16px }
+    aside { margin: 20px 0; font: 14px monospace }
+    aside i { display: inline-block; width: 12px; height: 12px }
+    a { color: #86d3cb }
+    footer { margin-top: 30px; font-size: 14px }
+  </style>
+</head>
+<body>
+<main>
+  <header><h1>Суфлёр</h1><small>Пульт сцены</small></header>
+  <p>Пульт показывает загрузку двух сцен. Если обе сцены занимают один слот, возникает очередь.</p>
+  <label for="ticket">Номер билета</label>
+  <form>
+    <input id="ticket" pattern="[0-9a-f]{32}" placeholder="32 знака из билета" required autocomplete="off">
+    <button>Открыть пульт</button>
+    <button type="button" id="demo">Пробный прогон</button>
+  </form>
+  <details hidden><summary>Пробная репетиция</summary><p id="reading"></p></details>
+  <p id="status" role="status"></p>
+  <aside>
+    <span><i></i> Свободно</span>
+    <span><i class="one"></i> Одна заявка</span>
+    <span><i class="two"></i> Очередь</span>
+  </aside>
+  <div id="board"></div>
+  <footer>Строка обозначает слот. Столбец обозначает такт. Отчёт JSON содержит данные прогрева.</footer>
+</main>
+<script>
+  const select = selector => document.querySelector(selector);
+  const ticket = select('#ticket');
+  const board = select('#board');
+  const statusLine = select('#status');
+  const details = select('details');
+  const lines = ['Свет', 'Звук', 'Механика'];
+
+  function draw(panel, act) {
+    const section = document.createElement('section');
+    const title = document.createElement('h2');
+    title.textContent = 'Действие ' + (act + 1);
+    section.append(title);
+
+    panel.forEach((bank, index) => {
+      const live = bank.slice(-17);
+      const queues = live.filter(([a, b]) => a === b).length;
+      const label = document.createElement('p');
+      label.textContent = lines[index] + ' · тактов с очередью ' + queues;
+      const grid = document.createElement('div');
+      grid.className = 'line';
+      for (let slot = 0; slot < 9; slot++) {
+        live.forEach((pair, tick) => {
+          const cell = document.createElement('i');
+          const count = pair.filter(x => x === slot).length;
+          cell.className = ['', 'one', 'two'][count];
+          cell.title = `Такт ${tick + 1}, слот ${slot}, заявок ${count}`;
+          grid.append(cell);
+        });
+      }
+      section.append(label, grid);
+    });
+    board.append(section);
+  }
+
+  function hex(size) {
+    const bytes = crypto.getRandomValues(new Uint8Array(size));
+    return Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function request(url, options) {
+    const response = await fetch(url, options);
+    if (!response.ok) throw new Error();
+    return response.json();
+  }
+
+  async function demo() {
+    const id = hex(16);
+    const url = '/api/shows/' + id;
+    const sheet = hex(16).toUpperCase();
+    const headers = {'Content-Type': 'application/json', Authorization: 'Bearer ' + hex(24)};
+    await request(url, {method: 'PUT', headers, body: JSON.stringify({seed: hex(16), sheet})});
+    const {watts} = await request(url, {headers});
+    ticket.value = id;
+    const peaks = lines.map((_, i) => Math.max(...watts.map(row => row[i])));
+    select('#reading').textContent = `Партитура ${sheet}. Пиковая мощность по линиям — ${peaks.join(' / ')} Вт.`;
+  }
+
+  async function show(trial) {
+    details.hidden = true;
+    board.replaceChildren();
+    statusLine.textContent = 'Загрузка…';
+    const controls = select('form').elements;
+    for (const control of controls) control.disabled = true;
+    try {
+      if (trial) await demo();
+      const url = '/api/shows/' + ticket.value + '/monitor';
+      const {panels} = await request(url);
+      panels.forEach(draw);
+      const link = document.createElement('a');
+      link.href = url;
+      link.textContent = 'Отчёт JSON';
+      statusLine.replaceChildren(link);
+      details.hidden = !trial;
+      details.open = trial;
+    } catch {
+      statusLine.textContent = trial ? 'Ошибка пробной репетиции.' : 'Проверьте номер и срок действия билета.';
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
+  }
+
+  select('#demo').onclick = () => show(true);
+  select('form').onsubmit = event => {
+    event.preventDefault();
+    return show(false);
+  };
+</script>
+</body>
+</html>
